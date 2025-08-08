@@ -1,0 +1,270 @@
+import React, { useState, useEffect } from "react";
+
+// MACRO TRACKER - Single-file React component (Tailwind classes used)
+// Features:
+// - Track daily food macros (calories, protein, carbs, fat)
+// - Track daily weight and compute weekly average
+// - Track exercises with sets/reps/weight
+// - Simple macro recommendation for a cut (Mifflin-St Jeor + 20% deficit)
+// - Persistence via localStorage
+
+const STORAGE_KEY = "macrotracker_data_v1";
+
+function loadData() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) : defaultData();
+  } catch (e) {
+    return defaultData();
+  }
+}
+
+function saveData(data) {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+}
+
+function defaultData() {
+  return {
+    profile: { age: 25, sex: "male", heightCm: 175, weightKg: 75, activity: "moderate" },
+    entries: {}, // date => { food: [{cal,protein,carb,fat}], weight: number, exercises: [] }
+  };
+}
+
+function dateKey(d = new Date()) {
+  return d.toISOString().slice(0, 10);
+}
+
+function weeklyAverageWeight(entries, refDate = new Date()) {
+  const end = new Date(refDate);
+  const weights = [];
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(end);
+    d.setDate(end.getDate() - i);
+    const key = dateKey(d);
+    if (entries[key] && typeof entries[key].weight === "number") weights.push(entries[key].weight);
+  }
+  if (!weights.length) return null;
+  const sum = weights.reduce((a, b) => a + b, 0);
+  return +(sum / weights.length).toFixed(2);
+}
+
+function bmrMifflin({ sex, weightKg, heightCm, age }) {
+  // Mifflin-St Jeor
+  if (sex === "male") return 10 * weightKg + 6.25 * heightCm - 5 * age + 5;
+  return 10 * weightKg + 6.25 * heightCm - 5 * age - 161;
+}
+
+function activityFactor(level) {
+  const map = {
+    sedentary: 1.2,
+    light: 1.375,
+    moderate: 1.55,
+    active: 1.725,
+    very: 1.9,
+  };
+  return map[level] || 1.55;
+}
+
+function recommendMacros(profile) {
+  const bmr = bmrMifflin(profile);
+  const tdee = Math.round(bmr * activityFactor(profile.activity));
+  const deficit = Math.round(tdee * 0.8); // 20% cut
+  const proteinG = Math.round(2.2 * profile.weightKg); // 2.2 g/kg
+  const fatCalories = Math.round(deficit * 0.25); // 25% calories from fat
+  const fatG = Math.round(fatCalories / 9);
+  const carbsCalories = deficit - (proteinG * 4 + fatG * 9);
+  const carbsG = Math.max(0, Math.round(carbsCalories / 4));
+
+  return {
+    bmr: Math.round(bmr),
+    tdee,
+    targetCalories: deficit,
+    proteinG,
+    fatG,
+    carbsG,
+  };
+}
+
+export default function App() {
+  const [data, setData] = useState(loadData);
+  const [today, setToday] = useState(dateKey());
+  const [foodInput, setFoodInput] = useState({ cal: "", protein: "", carb: "", fat: "" });
+  const [weightInput, setWeightInput] = useState("");
+  const [exerciseInput, setExerciseInput] = useState({ name: "", sets: "", reps: "", weight: "" });
+
+  useEffect(() => saveData(data), [data]);
+
+  const todays = data.entries[today] || { food: [], exercises: [], weight: null };
+
+  function addFood() {
+    const f = {
+      cal: Number(foodInput.cal) || 0,
+      protein: Number(foodInput.protein) || 0,
+      carb: Number(foodInput.carb) || 0,
+      fat: Number(foodInput.fat) || 0,
+    };
+    const entries = { ...data.entries, [today]: { ...todays, food: [...(todays.food || []), f] } };
+    setData({ ...data, entries });
+    setFoodInput({ cal: "", protein: "", carb: "", fat: "" });
+  }
+
+  function setWeight() {
+    const w = Number(weightInput);
+    if (!w) return;
+    const entries = { ...data.entries, [today]: { ...todays, weight: w } };
+    setData({ ...data, entries });
+    setWeightInput("");
+  }
+
+  function addExercise() {
+    if (!exerciseInput.name) return;
+    const ex = { ...exerciseInput, sets: Number(exerciseInput.sets) || 0, reps: Number(exerciseInput.reps) || 0, weight: Number(exerciseInput.weight) || 0 };
+    const entries = { ...data.entries, [today]: { ...todays, exercises: [...(todays.exercises || []), ex] } };
+    setData({ ...data, entries });
+    setExerciseInput({ name: "", sets: "", reps: "", weight: "" });
+  }
+
+  function removeFood(index) {
+    const arr = [...(todays.food || [])];
+    arr.splice(index, 1);
+    const entries = { ...data.entries, [today]: { ...todays, food: arr } };
+    setData({ ...data, entries });
+  }
+
+  function removeExercise(i) {
+    const arr = [...(todays.exercises || [])];
+    arr.splice(i, 1);
+    const entries = { ...data.entries, [today]: { ...todays, exercises: arr } };
+    setData({ ...data, entries });
+  }
+
+  function updateProfile(key, value) {
+    const profile = { ...data.profile, [key]: value };
+    setData({ ...data, profile });
+  }
+
+  function totalsForDay(dayKey) {
+    const en = data.entries[dayKey] || { food: [] };
+    const total = en.food.reduce((acc, it) => ({ cal: acc.cal + it.cal, protein: acc.protein + it.protein, carb: acc.carb + it.carb, fat: acc.fat + it.fat }), { cal: 0, protein: 0, carb: 0, fat: 0 });
+    return { ...total, weight: en.weight, exercises: en.exercises || [] };
+  }
+
+  const rec = recommendMacros(data.profile);
+  const weekAvg = weeklyAverageWeight(data.entries);
+
+  return (
+    <div className="min-h-screen bg-gray-50 p-6 font-sans">
+      <div className="max-w-4xl mx-auto bg-white rounded-2xl shadow p-6">
+        <h1 className="text-2xl font-bold mb-4">MacroTracker</h1>
+
+        <section className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+          <div className="col-span-1 md:col-span-2 p-4 border rounded">
+            <h2 className="font-semibold">PROFILE</h2>
+            <div className="grid grid-cols-2 gap-2 mt-2">
+              <label>Age<input type="number" value={data.profile.age} onChange={e => updateProfile('age', Number(e.target.value))} className="border p-1" /></label>
+              <label>Sex<select value={data.profile.sex} onChange={e => updateProfile('sex', e.target.value)} className="border p-1"><option value="male">Male</option><option value="female">Female</option></select></label>
+              <label>Height (cm)<input type="number" value={data.profile.heightCm} onChange={e => updateProfile('heightCm', Number(e.target.value))} className="border p-1" /></label>
+              <label>Weight (kg)<input type="number" value={data.profile.weightKg} onChange={e => updateProfile('weightKg', Number(e.target.value))} className="border p-1" /></label>
+              <label className="col-span-2">Activity<select value={data.profile.activity} onChange={e => updateProfile('activity', e.target.value)} className="border p-1 w-full"><option value="sedentary">Sedentary</option><option value="light">Light</option><option value="moderate">Moderate</option><option value="active">Active</option><option value="very">Very active</option></select></label>
+            </div>
+          </div>
+
+          <div className="p-4 border rounded">
+            <h2 className="font-semibold">RECOMMENDATION</h2>
+            <div className="mt-2 text-sm">
+              <div>BMR: {rec.bmr} kcal</div>
+              <div>TDEE: {rec.tdee} kcal</div>
+              <div className="font-bold">Target (cut 20%): {rec.targetCalories} kcal</div>
+              <div>Protein: {rec.proteinG} g</div>
+              <div>Fat: {rec.fatG} g</div>
+              <div>Carbs: {rec.carbsG} g</div>
+            </div>
+          </div>
+        </section>
+
+        <section className="grid md:grid-cols-3 gap-4 mb-6">
+          <div className="md:col-span-1 p-4 border rounded">
+            <h3 className="font-semibold">WEIGHT</h3>
+            <div className="mt-2">
+              <div className="text-sm">Date: <input type="date" value={today} onChange={e => setToday(e.target.value)} className="border p-1" /></div>
+              <div className="mt-2 flex gap-2">
+                <input placeholder="kg" value={weightInput} onChange={e => setWeightInput(e.target.value)} className="border p-1 flex-1" />
+                <button onClick={setWeight} className="bg-blue-600 text-white px-3 rounded">Set</button>
+              </div>
+              <div className="mt-3 text-sm">Today's weight: {todays.weight ?? 'n/a'}</div>
+              <div className="mt-2 text-sm">Weekly avg: {weekAvg ?? 'n/a'}</div>
+            </div>
+          </div>
+
+          <div className="md:col-span-2 p-4 border rounded">
+            <h3 className="font-semibold">FOOD / MACROS</h3>
+            <div className="mt-2 grid grid-cols-5 gap-2">
+              <input placeholder="kcal" value={foodInput.cal} onChange={e => setFoodInput({ ...foodInput, cal: e.target.value })} className="border p-1 col-span-1" />
+              <input placeholder="protein g" value={foodInput.protein} onChange={e => setFoodInput({ ...foodInput, protein: e.target.value })} className="border p-1 col-span-1" />
+              <input placeholder="carb g" value={foodInput.carb} onChange={e => setFoodInput({ ...foodInput, carb: e.target.value })} className="border p-1 col-span-1" />
+              <input placeholder="fat g" value={foodInput.fat} onChange={e => setFoodInput({ ...foodInput, fat: e.target.value })} className="border p-1 col-span-1" />
+              <button onClick={addFood} className="bg-green-600 text-white rounded px-2">Add</button>
+            </div>
+
+            <div className="mt-4 text-sm">
+              <div className="font-semibold">Today's totals</div>
+              <div className="mt-1">kcal: {totalsForDay(today).cal} | P: {totalsForDay(today).protein}g | C: {totalsForDay(today).carb}g | F: {totalsForDay(today).fat}g</div>
+
+              <ul className="mt-2">
+                {(todays.food || []).map((f, i) => (
+                  <li key={i} className="flex justify-between border-b py-1">
+                    <div>k{f.cal} • P{f.protein} C{f.carb} F{f.fat}</div>
+                    <button onClick={() => removeFood(i)} className="text-red-500">remove</button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <section className="p-4 border rounded mb-6">
+          <h3 className="font-semibold">EXERCISES</h3>
+          <div className="mt-2 grid grid-cols-6 gap-2">
+            <input placeholder="name" value={exerciseInput.name} onChange={e => setExerciseInput({ ...exerciseInput, name: e.target.value })} className="border p-1 col-span-2" />
+            <input placeholder="sets" value={exerciseInput.sets} onChange={e => setExerciseInput({ ...exerciseInput, sets: e.target.value })} className="border p-1 col-span-1" />
+            <input placeholder="reps" value={exerciseInput.reps} onChange={e => setExerciseInput({ ...exerciseInput, reps: e.target.value })} className="border p-1 col-span-1" />
+            <input placeholder="weight kg" value={exerciseInput.weight} onChange={e => setExerciseInput({ ...exerciseInput, weight: e.target.value })} className="border p-1 col-span-1" />
+            <button onClick={addExercise} className="bg-indigo-600 text-white rounded px-2">Add</button>
+          </div>
+
+          <div className="mt-4">
+            <div className="font-semibold">Today's exercises</div>
+            <ul className="mt-2">
+              {(todays.exercises || []).map((ex, i) => (
+                <li key={i} className="flex justify-between border-b py-1">
+                  <div>{ex.name} • {ex.sets}x{ex.reps} @ {ex.weight}kg</div>
+                  <button onClick={() => removeExercise(i)} className="text-red-500">remove</button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+
+        <section className="p-4 border rounded">
+          <h3 className="font-semibold">HISTORY / QUICK NAV</h3>
+          <div className="mt-2 grid grid-cols-7 gap-2 text-xs">
+            {Array.from({ length: 14 }).map((_, i) => {
+              const d = new Date();
+              d.setDate(d.getDate() - i);
+              const k = dateKey(d);
+              const t = totalsForDay(k);
+              return (
+                <div key={k} className="p-2 border rounded text-center" style={{ fontSize: 11 }}>
+                  <div>{k}</div>
+                  <div>wt:{t.weight ?? '-'}kg</div>
+                  <div>{t.cal}kcal</div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+      </div>
+    </div>
+  );
+}
